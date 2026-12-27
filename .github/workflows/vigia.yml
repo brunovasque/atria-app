@@ -1,0 +1,43 @@
+# Confere de fora se o Atria está no ar. Quando falha, o GitHub manda e-mail ao dono do repositório.
+# Cópia guardada em scripts/ops/vigia do Atria; roda no repositório público atria-app, que não gasta minutos.
+name: Atria no ar
+on:
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  workflow_dispatch:
+    inputs:
+      ensaio:
+        description: Falhar de propósito, só para provar que o e-mail chega
+        type: boolean
+        default: false
+permissions:
+  actions: write
+concurrency:
+  group: vigia
+jobs:
+  conferir:
+    name: site, banco e rotas
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Conferir
+        env:
+          ENSAIO: ${{ inputs.ensaio }}
+        run: |
+          if [ "$ENSAIO" = true ]; then echo "::error title=ENSAIO DO VIGIA::Está tudo no ar. Este aviso é só um teste."; exit 1; fi
+          # Uma falha isolada não conta: só avisa se continuar fora por uns 3 minutos.
+          for tentativa in 1 2 3 4; do
+            codigo=$(curl -s -m 25 -o saude.json -w '%{http_code}' https://atriaroute.com/api/saude || true)
+            if [ "$codigo" = 200 ]; then echo "Tudo no ar: $(cat saude.json)"; exit 0; fi
+            echo "Tentativa $tentativa: resposta $codigo $(head -c 200 saude.json 2>/dev/null)"
+            [ "$tentativa" = 4 ] || sleep 50
+          done
+          echo "::error title=ATRIA FORA DO AR::Resposta $codigo $(head -c 200 saude.json 2>/dev/null)."
+          exit 1
+      - name: Manter o vigia ligado
+        # O GitHub desliga agendamentos depois de 60 dias sem mudança no repositório.
+        if: always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/vigia.yml/enable"
